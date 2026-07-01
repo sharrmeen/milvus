@@ -377,15 +377,13 @@ class TestQueryAggregationSharedV2(TestMilvusClientV2Base):
         log.info(f"test_group_by_with_filter passed: {len(results)} groups after filtering")
 
     @pytest.mark.tags(CaseLabel.L1)
-    @pytest.mark.skip(reason="limit parameter on GROUP BY queries not fully supported in Milvus 2.6.6")
     def test_group_by_with_limit(self):
         """
         target: test GROUP BY with limit parameter (with and without filter)
         method: query with group_by_fields=["c1"], limit, with/without filter
         expected: returns at most N groups, aggregations computed correctly from filtered data
-        Note: Issue #47326 - limit parameter is currently ignored in aggregation queries
-              This test covers both scenarios originally tested by test_group_by_with_limit
-              and test_filter_and_limit_with_aggregation (which was redundant)
+        Note: This test covers both scenarios originally tested by test_group_by_with_limit
+              and test_filter_and_limit_with_aggregation.
         """
         client = self._client()
 
@@ -1043,32 +1041,40 @@ class TestQueryAggregationSharedV2(TestMilvusClientV2Base):
         log.info("test_group_by_int64_field passed")
 
     @pytest.mark.tags(CaseLabel.L1)
-    @pytest.mark.xfail(reason="GROUP BY field not in output_fields should error but succeeds. Tracked in issue #47334")
-    def test_group_by_field_not_in_output_fields(self):
+    def test_group_by_field_not_required_in_output_fields(self):
         """
-        target: test error when group_by field is not in output_fields
+        target: test GROUP BY field is not required in output_fields.
         method: query with group_by_fields=["c1"] but output_fields=["count(c2)"] (missing c1)
-        expected: Should raise error indicating group_by field must be in output_fields
-        Note: Design requirement states "分组字段必须包含在 output_fields 中，否则应该报错"
-              Currently Milvus allows this query but returns useless results without group keys (issue #47334)
+        expected: query succeeds and returns one aggregate row per group without projecting the group key.
+        Note: Milvus issue #47334 was closed as by-design. SQL allows SELECT count(*) FROM t GROUP BY category
+              without including category in the SELECT list.
         """
         client = self._client()
 
-        # Query with missing group_by field in output_fields
-        # According to design, this should raise an error
-        error = {ct.err_code: 1, ct.err_msg: ""}  # Expected error
-        self.query(
+        results, _ = self.query(
             client,
             self.collection_name,
             filter="",
             limit=100,
             group_by_fields=[self.c1_field_name],
-            output_fields=["count(c2)"],  # Missing c1 - should error
-            check_task=CheckTasks.err_res,
-            check_items=error,
+            output_fields=["count(c2)"],
         )
 
-        log.info("test_group_by_field_not_in_output_fields passed")
+        ground_truth_counts = (
+            self.datas.groupby(self.c1_field_name)
+            .agg(count_c2=(self.c2_field_name, "count"))
+            .reset_index()["count_c2"]
+            .tolist()
+        )
+        result_counts = [result["count(c2)"] for result in results]
+
+        assert len(results) == len(ground_truth_counts)
+        assert sorted(result_counts) == sorted(ground_truth_counts)
+        for result in results:
+            assert self.c1_field_name not in result
+            assert set(result.keys()) == {"count(c2)"}
+
+        log.info("test_group_by_field_not_required_in_output_fields passed")
 
     @pytest.mark.tags(CaseLabel.L1)
     def test_unsupported_vector_field(self):
